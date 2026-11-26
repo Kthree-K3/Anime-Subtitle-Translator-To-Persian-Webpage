@@ -176,52 +176,57 @@ let selectedPromptId = 'default';
         const totalSeconds = (hours * 3600) + (minutes * 60) + seconds + (milliseconds / 1000);
         return Math.floor(totalSeconds * fps);
     }
-           function convertSrtToMicroDVD(srtContent, fps = 23.976) {
+                  function convertSrtToMicroDVD(srtContent, fps = 23.976) {
        
         // 1. نرمال‌سازی خطوط جدید و تقسیم فایل به بلوک‌های مجزا بر اساس خطوط خالی.
         const blocks = srtContent.replace(/\r\n/g, '\n').split(/\n\n+/);
         let microDVD = '';
+        let prevStart = -1;
+        let prevEnd = -1;
         
         // الگوی Regex برای پیدا کردن خط زمان‌بندی در هر بلوک
         const timeRegex = /(\d{2}:\d{2}:\d{2},\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2},\d{3})/;
-
         for (const block of blocks) {
             const trimmedBlock = block.trim();
             if (!trimmedBlock) {
                 continue; // از بلوک‌های کاملاً خالی صرف نظر کن
             }
-
             const lines = trimmedBlock.split('\n');
             
             // یک بلوک معتبر حداقل به 2 خط نیاز دارد (شماره و زمانبندی)
             if (lines.length < 2) {
                 continue;
             }
-
             // پیدا کردن خطی که شامل زمان‌بندی است
             const timeLineIndex = lines.findIndex(line => timeRegex.test(line));
-
             // اگر هیچ خط زمانبندی در بلوک پیدا نشد، بلوک نامعتبر است
             if (timeLineIndex === -1) {
                 continue;
             }
-
             const timeMatch = lines[timeLineIndex].match(timeRegex);
             
             // تمام خطوط بعد از خط زمانبندی، به عنوان متن دیالوگ در نظر گرفته می‌شوند.
             const textLines = lines.slice(timeLineIndex + 1);
-
             // خطوط متن را با کاراکتر | به هم متصل کرده و فضاهای خالی ابتدا و انتها را حذف می‌کنیم
             const text = textLines.join('|').trim();
-
             // *** این شرط اصلی و نهایی است ***
             // اگر پس از پردازش، متنی باقی مانده باشد، آن را به خروجی اضافه کن.
             // در غیر این صورت (بلوک بدون دیالوگ)، کل بلوک نادیده گرفته می‌شود.
             if (text) {
                 const startTime = timeMatch[1];
                 const endTime = timeMatch[2];
-                const startFrame = timeToFrames(startTime, fps);
-                const endFrame = timeToFrames(endTime, fps);
+                let startFrame = timeToFrames(startTime, fps);
+                let endFrame = timeToFrames(endTime, fps);
+                
+                // جلوگیری از تشابه فریم شروع و پایان با خط قبلی و حفظ ترتیب منطقی
+                while (startFrame === prevStart || startFrame === prevEnd) {
+                    startFrame++;
+                }
+                while (endFrame <= startFrame || endFrame === prevStart || endFrame === prevEnd) {
+                    endFrame++;
+                }
+                prevStart = startFrame;
+                prevEnd = endFrame;
                 
                 microDVD += `{${startFrame}}{${endFrame}}${text}\n`;
             }
@@ -422,6 +427,8 @@ function processAssForTranslationAndMapping(assContent, fps = 23.976) {
     const lines = assContent.split(/\r?\n/);
     const mapping = [];
     const microdvdLines = [];
+    let prevStart = -1;
+    let prevEnd = -1;
 
     function assTimeToMS(timeStr) {
         if (!timeStr) return 0;
@@ -434,28 +441,22 @@ function processAssForTranslationAndMapping(assContent, fps = 23.976) {
     
     const drawingCommandRegex = /^\s*(m|l|b|s|p|c)\s+\d/i;
     const nonCommandLettersRegex = /[a-gi-k-z]/gi;
-
     lines.forEach((line, index) => {
         const trimmedLine = line.trim();
         if (trimmedLine.startsWith('Dialogue:')) {
             const parts = trimmedLine.split(',');
             if (parts.length < 10) return;
-
             const dialoguePart = parts.slice(9).join(',');
             
             // <<<<<<<<<<< اینجا نقطه اصلاح شده اصلی است >>>>>>>>>>
             const textWithoutTags = dialoguePart.replace(/\{[^}]*\}/g, '').trim();
-
             if (dialoguePart.trim().endsWith('{\\p0}')) return;
-
             const isDrawingCommand = drawingCommandRegex.test(textWithoutTags);
             const otherLetters = textWithoutTags.match(nonCommandLettersRegex);
             if (isDrawingCommand) {
-    return;
-}
-
+                return;
+            }
             if (dialoguePart.includes('{') && textWithoutTags.replace(/\\N/g, '').replace(/\\h/g, '').length <= 1 && textWithoutTags.length > 0) return;
-
             let textForAI = '';
             let isComplex = false;
             let segmentsForRemapping = null;
@@ -463,12 +464,10 @@ function processAssForTranslationAndMapping(assContent, fps = 23.976) {
             // <<<<<<<<<<< اینجا هم از textWithoutTags استفاده می‌شود >>>>>>>>>>
             const dialogueWithoutItalics = dialoguePart.replace(/\{\\i1\}/g, '').replace(/\{\\i0\}/g, '');
             const originalTextOnly = dialogueWithoutItalics.replace(/\{[^}]*\}/g, '');
-
             if (dialogueWithoutItalics.replace(originalTextOnly, '') === dialogueWithoutItalics && originalTextOnly.trim() !== '') {
                 isComplex = true;
                 segmentsForRemapping = [];
                 const segments = dialoguePart.split(/(\{[^}]*?\})/g).filter(Boolean);
-
                 segments.forEach(segment => {
                     const isTag = segment.startsWith('{') && segment.endsWith('}');
                     segmentsForRemapping.push({ isTag: isTag, content: segment });
@@ -485,13 +484,23 @@ function processAssForTranslationAndMapping(assContent, fps = 23.976) {
                 // <<<<<<<<<<< اینجا هم textWithoutTags استفاده می‌شود >>>>>>>>>>
                 textForAI = textWithoutTags.replace(/\\N/g, '|').replace(/\\h/g, ' ');
             }
-
             if (textForAI.trim()) {
                 const startTimeMs = assTimeToMS(parts[1]);
                 const endTimeMs = assTimeToMS(parts[2]);
-                const startFrame = msToFrames(startTimeMs, fps);
-                const endFrame = msToFrames(endTimeMs, fps);
-                const microdvdTime = `{${mapping.length + 1}}{${startFrame}}`;
+                let startFrame = msToFrames(startTimeMs, fps);
+                let endFrame = msToFrames(endTimeMs, fps);
+                
+                // جلوگیری از تشابه فریم شروع و پایان با خط قبلی و حفظ ترتیب منطقی
+                while (startFrame === prevStart || startFrame === prevEnd) {
+                    startFrame++;
+                }
+                while (endFrame <= startFrame || endFrame === prevStart || endFrame === prevEnd) {
+                    endFrame++;
+                }
+                prevStart = startFrame;
+                prevEnd = endFrame;
+
+                const microdvdTime = `{${startFrame}}{${endFrame}}`;
                 
                 mapping.push({
                     lineNumber: index,
@@ -504,7 +513,6 @@ function processAssForTranslationAndMapping(assContent, fps = 23.976) {
             }
         }
     });
-
     return {
         map: mapping,
         microdvdForAI: microdvdLines.join('\n')
@@ -648,7 +656,7 @@ function mergeTrustedFramesWithAiText(originalMicroDVD, aiOutputMicroDVD) {
                 line,
                 startFrame: match[1],
                 endFrame: match[2],
-                timeKey: `{${index + 1}}{${match[1]}}`,
+                timeKey: `{${match[1]}}{${match[2]}}`,
                 text: match[3]
             };
         }
@@ -728,10 +736,10 @@ function mergeTrustedFramesWithAiText(originalMicroDVD, aiOutputMicroDVD) {
     for (let i = 0; i < parsedOrig.length; i++) {
         const orig = parsedOrig[i];
         if (orig) {
-           if (matchedOrigToAi.has(i)) {
+            if (matchedOrigToAi.has(i)) {
                 const aiIndex = matchedOrigToAi.get(i);
                 const translatedText = parsedAi[aiIndex].text;
-                mergedLines.push(`{${orig.startFrame}}{${orig.endFrame}}${translatedText}`);
+                mergedLines.push(`${orig.timeKey}${translatedText}`);
             } else {
                 mergedLines.push(orig.line);
                 untranslatedCount++;
@@ -1618,10 +1626,7 @@ async function getTranslationStream(fileUri, onChunk, onEnd, onError, abortSigna
         const onUploadProgress = (p) => {
              updateProgress(p, 'مرحله ۲ از ۴: آپلود فایل زیرنویس به سرور گوگل...');
         };
-        const contentForAI = useAssPath
-            ? microDVDContent
-            : microDVDContent.split('\n').map((line, idx) => line.replace(/^\{(\d+)\}\{(\d+)\}/, `{${idx + 1}}{$1}`)).join('\n');
-        const fileUri = await uploadFileToGemini(contentForAI, 'data_payload.txt', apiKeyInput.value.trim(), onUploadProgress);
+        const fileUri = await uploadFileToGemini(microDVDContent, 'data_payload.txt', apiKeyInput.value.trim(), onUploadProgress);
         
         const thinkingStartTime = Date.now();
         const baseThinkingText = 'مرحلهٔ تفکر هوش‌مصنوعی، اتمام فرایند ممکن است چند دقیقه‌ای طول بکشد، لطفاً صبور باشید: ';
